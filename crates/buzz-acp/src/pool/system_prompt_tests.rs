@@ -65,6 +65,16 @@ fn pi_prompt_support_uses_metadata_regardless_of_protocol_version() {
 }
 
 #[test]
+fn codex_acp_receives_system_prompt_as_v2_object() {
+    // codex-acp validates the upstream ACP v2 zod schema, where systemPrompt is
+    // {mode, content: [...]}, not the bare string buzz-agent accepts.
+    assert_eq!(
+        session_new_system_prompt(false, 2, CODEX_ACP_NAME, Some("instructions")),
+        Some(SystemPromptTransport::ObjectField("instructions"))
+    );
+}
+
+#[test]
 fn upstream_pi_acp_does_not_receive_fork_specific_prompt_metadata() {
     assert!(!has_system_prompt_support(1, "pi-acp", None));
     assert_eq!(

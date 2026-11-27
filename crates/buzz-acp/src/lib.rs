@@ -6057,6 +6057,8 @@ fn normalized_agent_name(init_result: &serde_json::Value) -> String {
     init_result
         .get("agentInfo")
         .or_else(|| init_result.get("serverInfo"))
+        // ACP v2 adapters (e.g. codex-acp) report `info` instead.
+        .or_else(|| init_result.get("info"))
         .and_then(|info| info.get("name"))
         .and_then(|value| value.as_str())
         .unwrap_or("unknown")
@@ -6125,6 +6127,7 @@ async fn initialize_agent_pool(
                             name = init_result
                                 .get("agentInfo")
                                 .or_else(|| init_result.get("serverInfo"))
+                                .or_else(|| init_result.get("info"))
                                 .and_then(|info| info.get("name"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("unknown"),
@@ -6393,10 +6396,12 @@ async fn run_models(args: ModelsArgs) -> Result<()> {
     };
 
     // Extract agent info from initialize response.
-    // ACP spec uses "serverInfo" (MCP heritage); some agents may use "agentInfo".
+    // ACP spec uses "serverInfo" (MCP heritage); some agents may use "agentInfo",
+    // and ACP v2 adapters report "info".
     let info_obj = init_result
         .get("serverInfo")
-        .or_else(|| init_result.get("agentInfo"));
+        .or_else(|| init_result.get("agentInfo"))
+        .or_else(|| init_result.get("info"));
     let agent_name = info_obj
         .and_then(|ai| ai.get("name"))
         .and_then(|v| v.as_str())
@@ -10722,6 +10727,12 @@ mod error_outcome_emission_tests {
                 "serverInfo": { "name": "buzz-agent" }
             })),
             "buzz-agent"
+        );
+        assert_eq!(
+            normalized_agent_name(&serde_json::json!({
+                "info": { "name": "@agentclientprotocol/codex-acp" }
+            })),
+            "@agentclientprotocol/codex-acp"
         );
     }
 

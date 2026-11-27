@@ -313,6 +313,11 @@ pub struct OwnedAgent {
 /// rename, so the new name is a reliable capability gate.
 const CLAUDE_AGENT_ACP_NAME: &str = "@agentclientprotocol/claude-agent-acp";
 
+/// Package name reported by `codex-acp` (`info.name` on initialize). Unlike
+/// buzz-agent's bare `systemPrompt` string, it validates the upstream ACP v2
+/// schema, which expects `systemPrompt` as `{mode, content: [...]}`.
+const CODEX_ACP_NAME: &str = "@agentclientprotocol/codex-acp";
+
 fn has_system_prompt_support(
     protocol_version: u32,
     agent_name: &str,
@@ -341,6 +346,8 @@ fn session_new_system_prompt<'a>(
         None
     } else if agent_name == CLAUDE_AGENT_ACP_NAME {
         prompt.map(SystemPromptTransport::ClaudeMeta)
+    } else if agent_name == CODEX_ACP_NAME {
+        prompt.map(SystemPromptTransport::ObjectField)
     } else {
         prompt.map(SystemPromptTransport::Field)
     }

@@ -202,6 +202,12 @@ pub struct AcpClient {
     /// Other agents may leave this unset — readers must treat `None` as
     /// "no active run to steer into" and fall back to cancel+merge.
     active_run_id: Option<String>,
+    /// StopReason captured from an ACP v2 `state_update` notification with
+    /// `state: "idle"`. Upstream v2 (codex-acp) resolves `session/prompt`
+    /// early with `{messageId}` — the turn's terminal state arrives later
+    /// via `session/update`. Cleared when a prompt is sent; read by the
+    /// prompt loop to synthesize the completion result.
+    idle_stop_reason: Option<String>,
     /// Whether the agent advertised `_meta.steering.supported: true` in its
     /// `initialize` response, meaning it implements the cross-adapter
     /// [`ACP_STEER_METHOD`] extension.
@@ -634,6 +640,7 @@ impl AcpClient {
             observer_agent_index: None,
             observer_context: ObserverContext::default(),
             active_run_id: None,
+            idle_stop_reason: None,
             steering_supported: false,
             steer_rx: None,
             goose_usage: UsageTracker::default(),
@@ -719,6 +726,8 @@ impl AcpClient {
     /// - `None` — no system-prompt field in the request (legacy framing).
     /// - `Some(SystemPromptTransport::Field(text))` — bare `systemPrompt` field
     ///   (ACP protocol v2, buzz-agent; goose unused).
+    /// - `Some(SystemPromptTransport::ObjectField(text))` — upstream ACP v2
+    ///   `systemPrompt` object `{mode:"append",content:[...]}` (codex-acp).
     /// - `Some(SystemPromptTransport::PiMeta(text))` — `_meta.systemPrompt`
     ///   as a replacement string for the Buzz pi-acp fork.
     /// - `Some(SystemPromptTransport::ClaudeMeta(text))` — `_meta.systemPrompt`
@@ -746,6 +755,14 @@ impl AcpClient {
         match system_prompt {
             Some(SystemPromptTransport::Field(sp)) => {
                 params["systemPrompt"] = serde_json::Value::String(sp.to_owned());
+            }
+            Some(SystemPromptTransport::ObjectField(sp)) => {
+                // Upstream ACP v2 schema (codex-acp): object with mode + content
+                // blocks, not a bare string.
+                params["systemPrompt"] = serde_json::json!({
+                    "mode": "append",
+                    "content": [{ "type": "text", "text": sp }],
+                });
             }
             Some(SystemPromptTransport::PiMeta(sp)) => {
                 params["_meta"]["systemPrompt"] = serde_json::Value::String(sp.to_owned());
@@ -884,6 +901,10 @@ impl AcpClient {
         self.standard_usage.begin_turn(session_id);
 
         self.last_prompt_id = Some(self.next_id);
+        // Drop any terminal state left over from a previous turn — prompts
+        // are serial per session, so an idle state_update seen from here on
+        // belongs to this turn.
+        self.idle_stop_reason = None;
         let id = self.next_id;
         self.next_id += 1;
 
@@ -1431,6 +1452,13 @@ impl AcpClient {
             tokio::sync::oneshot::Sender<crate::pool::SteerAck>,
         )> = None;
 
+        // ACP v2 (codex-acp): `session/prompt` resolves early with
+        // `{messageId}` — no `stopReason`. The turn's terminal state arrives
+        // afterwards as a `state_update` notification with `state:"idle"`.
+        // Set when the insert ack was seen; the loop then keeps reading
+        // until [`AcpClient::idle_stop_reason`] is populated.
+        let mut awaiting_idle_completion = false;
+
         let now = Instant::now();
         let mut idle_deadline = now + idle_timeout;
         let mut hard_deadline = hard_deadline;
@@ -1772,11 +1800,35 @@ impl AcpClient {
                                     }
                                     return Err(agent_error_from_json(error));
                                 }
+                                let result = msg["result"].clone();
+                                if result.get("stopReason").is_none()
+                                    && result.get("messageId").is_some()
+                                {
+                                    // Upstream ACP v2 insert ack — terminal
+                                    // state comes via `state_update` idle.
+                                    // An idle captured since the prompt was
+                                    // written is this turn's completion
+                                    // (prompts are serial per session); its
+                                    // stopReason may legitimately precede
+                                    // the ack on the wire.
+                                    if let Some(reason) = self.idle_stop_reason.take() {
+                                        if let Some((_, _, ack_tx)) = pending_steer.take() {
+                                            let _ = ack_tx.send(
+                                                crate::pool::SteerAck::PromptCompletedNeutral,
+                                            );
+                                        }
+                                        return Ok(
+                                            serde_json::json!({ "stopReason": reason })
+                                        );
+                                    }
+                                    awaiting_idle_completion = true;
+                                    continue;
+                                }
                                 if let Some((_, _, ack_tx)) = pending_steer.take() {
                                     let _ =
                                         ack_tx.send(crate::pool::SteerAck::PromptCompletedNeutral);
                                 }
-                                return Ok(msg["result"].clone());
+                                return Ok(result);
                             }
                         }
                     }
@@ -1790,6 +1842,22 @@ impl AcpClient {
                                     idle_deadline = activity_now + idle_timeout;
                                     last_activity_at = activity_now;
                                     tracing::debug!("idle clock reset: tool call started");
+                                }
+                                if awaiting_idle_completion {
+                                    if let Some(reason) = self.idle_stop_reason.take() {
+                                        if let Some((_, _, ack_tx)) = pending_steer.take() {
+                                            let _ = ack_tx.send(
+                                                crate::pool::SteerAck::PromptCompletedNeutral,
+                                            );
+                                        }
+                                        let mut result =
+                                            serde_json::json!({ "stopReason": reason });
+                                        if let Some(usage) = msg.pointer("/params/update/usage")
+                                        {
+                                            result["usage"] = usage.clone();
+                                        }
+                                        return Ok(result);
+                                    }
                                 }
                             }
                             "_goose/unstable/session/update" => {
@@ -1933,6 +2001,22 @@ impl AcpClient {
             }
             "usage_update" => {
                 self.handle_standard_usage_update(msg);
+                false
+            }
+            "state_update" => {
+                // ACP v2 (codex-acp): the turn's terminal state arrives as a
+                // `session/update` notification, not in the `session/prompt`
+                // response — which only acknowledges the message insert with
+                // `{messageId}`. Capture the idle stopReason so the prompt
+                // loop can synthesize the completion result. state_update
+                // fields are flattened onto the update object per the v2
+                // schema (`{sessionUpdate:"state_update", state:"idle",
+                // stopReason:...}`).
+                if update.get("state").and_then(|v| v.as_str()) == Some("idle") {
+                    if let Some(reason) = update.get("stopReason").and_then(|v| v.as_str()) {
+                        self.idle_stop_reason = Some(reason.to_owned());
+                    }
+                }
                 false
             }
             "keepalive" => false,
@@ -2229,8 +2313,11 @@ pub struct SessionNewResponse {
 ///   while keeping its tool-use preset intact.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SystemPromptTransport<'a> {
-    /// Deliver as a bare top-level `systemPrompt` field.
+    /// Deliver as a bare top-level `systemPrompt` field (buzz-agent v2 wire).
     Field(&'a str),
+    /// Deliver as `systemPrompt: {"mode":"append","content":[{"type":"text",...}]}`
+    /// — the upstream ACP v2 schema (codex-acp).
+    ObjectField(&'a str),
     /// Deliver as `_meta.systemPrompt: text`.
     PiMeta(&'a str),
     /// Deliver as `_meta.systemPrompt: {"append": text}`.
