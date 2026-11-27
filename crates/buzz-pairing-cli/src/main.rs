@@ -25,7 +25,7 @@ use buzz_core::pairing::{
 };
 use clap::{Parser, Subcommand};
 use futures_util::{SinkExt, StreamExt};
-use nostr::{Event, EventBuilder, Keys, RelayUrl, SecretKey, ToBech32};
+use nostr::{Event, EventBuilder, Keys, RelayUrl, SecretKey};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
@@ -158,8 +158,10 @@ async fn cmd_source(relay_url: String, nsec: Option<String>) -> Result<(), CliEr
     wait_for_eose(&mut read, "pair", Duration::from_secs(10)).await?;
 
     // Wait for a valid offer event (silently discard junk per NIP-AB §Event Validation).
+    // Extended well beyond the spec's 120s so the QR can stay on screen while the
+    // operator coordinates the scan out of band.
     let sas = loop {
-        let event = wait_for_event(&mut read, "pair", Duration::from_secs(120)).await?;
+        let event = wait_for_event(&mut read, "pair", Duration::from_secs(900)).await?;
         check_for_abort(&mut session, &event)?;
         match session.handle_offer(&event) {
             Ok(sas) => break sas,
@@ -592,22 +594,23 @@ fn parse_relay_event(text: &str, sub_id: &str) -> Option<Event> {
 /// If `nsec` is provided, parse it as bech32 and return the raw nsec string.
 /// Otherwise generate a fresh test key and return its nsec.
 fn resolve_payload(nsec: Option<String>) -> Result<(Zeroizing<String>, PayloadType), CliError> {
-    match nsec {
-        Some(s) => {
-            // Validate it parses as a secret key.
-            let _sk = SecretKey::parse(&s).map_err(|e| CliError::InvalidNsec(e.to_string()))?;
-            Ok((Zeroizing::new(s), PayloadType::Nsec))
-        }
-        None => {
-            let keys = Keys::generate();
-            let nsec_str = keys
-                .secret_key()
-                .to_bech32()
-                .map_err(|e| CliError::InvalidNsec(e.to_string()))?;
-            println!("(no --nsec provided; using generated test key)");
-            Ok((Zeroizing::new(nsec_str), PayloadType::Nsec))
-        }
-    }
+    // Buzz community pairing: the mobile target (_processPayload) expects a JSON
+    // payload carrying the community relay URL + identity so it can create and
+    // join the community. A bare nsec would fail jsonDecode on the device.
+    let relay_url = std::env::var("BUZZ_COMMUNITY_RELAY")
+        .unwrap_or_else(|_| "wss://buzz.bopbap.co".to_string());
+    let nsec_str = nsec.ok_or_else(|| {
+        CliError::Other("--nsec is required for Buzz community pairing".into())
+    })?;
+    let sk = SecretKey::parse(&nsec_str).map_err(|e| CliError::InvalidNsec(e.to_string()))?;
+    let pubkey_hex = Keys::new(sk).public_key().to_hex();
+    let json = serde_json::json!({
+        "relayUrl": relay_url,
+        "pubkey": pubkey_hex,
+        "nsec": nsec_str,
+    })
+    .to_string();
+    Ok((Zeroizing::new(json), PayloadType::Custom))
 }
 
 /// Read a single line from stdin (trims trailing newline).

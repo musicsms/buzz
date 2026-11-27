@@ -47,8 +47,9 @@ use super::qr::{self, QrPayload};
 use super::types::{AbortReason, PairingMessage, PayloadType};
 use super::PairingError;
 
-/// Default session timeout: 120 seconds from creation.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// Default session timeout from creation. Raised well above the spec's 120 s so
+/// a QR can sit on screen while the operator coordinates the scan out of band.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// NIP-AB event kind (from the kind registry).
 const PAIRING_KIND: u16 = crate::kind::KIND_PAIRING as u16;
