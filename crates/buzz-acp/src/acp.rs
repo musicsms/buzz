@@ -138,6 +138,12 @@ fn build_initialize_params() -> serde_json::Value {
             "name": "buzz-acp",
             "version": env!("CARGO_PKG_VERSION")
         },
+        // ACP v2 adapters (e.g. @agentclientprotocol/codex-acp) renamed
+        // `clientInfo` to a required `info` field. Send both.
+        "info": {
+            "name": "buzz-acp",
+            "version": env!("CARGO_PKG_VERSION")
+        },
     })
 }
 
