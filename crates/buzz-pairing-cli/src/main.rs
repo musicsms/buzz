@@ -597,8 +597,15 @@ fn resolve_payload(nsec: Option<String>) -> Result<(Zeroizing<String>, PayloadTy
     // Buzz community pairing: the mobile target (_processPayload) expects a JSON
     // payload carrying the community relay URL + identity so it can create and
     // join the community. A bare nsec would fail jsonDecode on the device.
-    let relay_url = std::env::var("BUZZ_COMMUNITY_RELAY")
-        .unwrap_or_else(|_| "wss://buzz.bopbap.co".to_string());
+    // The payload must carry an https:// URL — the app rejects ws(s):// and
+    // converts https→wss internally — so normalize if a ws URL is given.
+    let raw = std::env::var("BUZZ_COMMUNITY_RELAY")
+        .unwrap_or_else(|_| "https://buzz.bopbap.co".to_string());
+    let relay_url = raw
+        .strip_prefix("wss://")
+        .map(|rest| format!("https://{rest}"))
+        .or_else(|| raw.strip_prefix("ws://").map(|rest| format!("http://{rest}")))
+        .unwrap_or(raw);
     let nsec_str = nsec.ok_or_else(|| {
         CliError::Other("--nsec is required for Buzz community pairing".into())
     })?;
