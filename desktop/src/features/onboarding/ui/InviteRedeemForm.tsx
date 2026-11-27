@@ -145,7 +145,9 @@ export function InviteRedeemForm({
   const isOnboardingSpotlight = variant === "onboarding-spotlight";
   const isAddCommunity = variant === "add-community";
   const showInvalidInviteTip =
-    isOnboardingSpotlight && inviteInput.trim().length > 0 && !canSubmit;
+    (isOnboardingSpotlight || isAddCommunity) &&
+    inviteInput.trim().length > 0 &&
+    !canSubmit;
 
   const handleSubmit = React.useCallback(
     async (event: React.FormEvent) => {
@@ -438,6 +440,14 @@ export function InviteRedeemForm({
           data-testid="invalid-invite-tip"
         >
           Please enter a valid invite link or community URL
+        </p>
+      ) : isAddCommunity && showInvalidInviteTip ? (
+        <p
+          aria-live="polite"
+          className="text-sm text-muted-foreground"
+          data-testid="invalid-invite-tip"
+        >
+          Please enter a valid community URL or invite link
         </p>
       ) : null}
 
